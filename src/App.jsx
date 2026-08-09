@@ -229,6 +229,7 @@ export default function ChecklistApp() {
   const [quickAddExamples, setQuickAddExamples] = useState([]);
   const [aiPlaceholderIndex, setAiPlaceholderIndex] = useState(0);
   const [storageUnavailable, setStorageUnavailable] = useState(false);
+  const [importError, setImportError] = useState("");
 
   const sessionCount = useRef(0);
   const dragInfo = useRef(null);
@@ -240,6 +241,7 @@ export default function ChecklistApp() {
   const swipeState = useRef({});
   const sectionInputRefs = useRef({});
   const quickAddInputRef = useRef(null);
+  const importFileRef = useRef(null);
 
   // ---------- Load ----------
   useEffect(() => {
@@ -843,6 +845,29 @@ export default function ChecklistApp() {
     URL.revokeObjectURL(url);
   };
 
+  const handleImportFile = (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const parsed = JSON.parse(reader.result);
+        if (!Array.isArray(parsed.lists) || !Array.isArray(parsed.items) || !Array.isArray(parsed.sections)) {
+          throw new Error("Not a checklist backup file");
+        }
+        if (!parsed.stats) parsed.stats = { totalCompleted: 0, listsFinished: 0, streak: 0, lastActiveDate: "", badges: [] };
+        setData(parsed);
+        persist(parsed);
+        setImportError("");
+        showToast("Backup restored", false);
+      } catch (err) {
+        setImportError("That file doesn't look like a checklist backup.");
+      }
+    };
+    reader.readAsText(file);
+  };
+
   const deleteAllData = async () => {
     const fresh = { lists: [], sections: [], items: [], activeListId: null, stats: { totalCompleted: 0, listsFinished: 0, streak: 0, lastActiveDate: "", badges: [] } };
     setData(fresh);
@@ -992,6 +1017,9 @@ export default function ChecklistApp() {
               <button style={styles.footerLinkBtn} onClick={() => setShowStats(true)}><Trophy size={12} /> Stats & streaks</button>
               <button style={styles.footerLinkBtn} onClick={() => setShowShare(true)}><Share2 size={12} /> Share / import</button>
               <button style={styles.footerLinkBtn} onClick={exportData}><Download size={12} /> Export data</button>
+              <button style={styles.footerLinkBtn} onClick={() => importFileRef.current?.click()}>⭱ Import backup</button>
+              <input ref={importFileRef} type="file" accept="application/json" onChange={handleImportFile} style={{ display: "none" }} />
+              {importError && <div style={styles.errorText}>{importError}</div>}
               <div style={styles.privacyRow}><ShieldCheck size={11} /> Private by default</div>
               <div style={styles.saveIndicator}>
                 {saveState === "saving" ? "SAVING…" : saveState === "saved" ? "SAVED" : ""}
