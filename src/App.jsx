@@ -149,6 +149,28 @@ function jsonToListPayload(json, existingListId) {
   return { listId, name: json.name || "New checklist", icon: json.icon || "✨", sections, items };
 }
 
+const QUICK_ADD_EXAMPLES = [
+  "Study physics", "Buy groceries", "Pack charger", "Call the bank", "Book dentist appointment",
+  "Reply to emails", "Water the plants", "Renew ID card", "Clean the kitchen", "Submit assignment",
+];
+
+const AI_PLACEHOLDER_EXAMPLES = [
+  "I'm moving into my hostel next week...",
+  "I'm going to Goa for 5 days...",
+  "I have a physics exam on Friday...",
+  "I'm setting up a new gaming PC...",
+  "I'm hosting a birthday party for my sister...",
+];
+
+function pickRandom(arr, n) {
+  const copy = [...arr];
+  const out = [];
+  while (out.length < n && copy.length) {
+    out.push(copy.splice(Math.floor(Math.random() * copy.length), 1)[0]);
+  }
+  return out;
+}
+
 export default function ChecklistApp() {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -192,6 +214,10 @@ export default function ChecklistApp() {
   const [notifPermission, setNotifPermission] = useState(
     typeof Notification !== "undefined" ? Notification.permission : "unsupported"
   );
+  const [showQuickAdd, setShowQuickAdd] = useState(false);
+  const [quickAddText, setQuickAddText] = useState("");
+  const [quickAddExamples, setQuickAddExamples] = useState([]);
+  const [aiPlaceholderIndex, setAiPlaceholderIndex] = useState(0);
 
   const sessionCount = useRef(0);
   const dragInfo = useRef(null);
@@ -202,6 +228,7 @@ export default function ChecklistApp() {
   const toastTimer = useRef(null);
   const swipeState = useRef({});
   const sectionInputRefs = useRef({});
+  const quickAddInputRef = useRef(null);
 
   // ---------- Load ----------
   useEffect(() => {
@@ -283,7 +310,9 @@ export default function ChecklistApp() {
       const typing = tag === "INPUT" || tag === "TEXTAREA";
       if (e.key === "/" && !typing) {
         e.preventDefault();
-        searchInputRef.current?.focus();
+        setQuickAddExamples(pickRandom(QUICK_ADD_EXAMPLES, 3));
+        setQuickAddText("");
+        setShowQuickAdd(true);
         return;
       }
       if (typing) return;
@@ -331,6 +360,15 @@ export default function ChecklistApp() {
     return () => clearInterval(interval);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [notifPermission]);
+
+  // ---------- Cycling AI placeholder ----------
+  useEffect(() => {
+    if (!showAI) return;
+    const interval = setInterval(() => {
+      setAiPlaceholderIndex((i) => (i + 1) % AI_PLACEHOLDER_EXAMPLES.length);
+    }, 2600);
+    return () => clearInterval(interval);
+  }, [showAI]);
 
   if (loading || !data) {
     return (
@@ -545,6 +583,39 @@ export default function ChecklistApp() {
     inputRef?.current?.focus();
   };
 
+  // Quick Add: press "/" anywhere, type, Enter — adds to the current checklist
+  // (or creates a "Quick tasks" list if none exists yet) without leaving the palette.
+  const submitQuickAdd = (rawText) => {
+    const text = (rawText ?? quickAddText).trim();
+    if (!text) return;
+    update((prev) => {
+      let targetListId = prev.activeListId;
+      let lists = prev.lists;
+      let sectionsArr = prev.sections;
+      let activeListId = prev.activeListId;
+      if (!targetListId || !lists.some((l) => l.id === targetListId)) {
+        const newListId = uid();
+        const newSectionId = uid();
+        lists = [...lists, { id: newListId, name: "Quick tasks", icon: "⚡", tags: [], recurrence: { type: "none", dow: 1 }, lastReset: today(), createdAt: Date.now() }];
+        sectionsArr = [...sectionsArr, { id: newSectionId, listId: newListId, name: "Tasks", order: 0, collapsed: false }];
+        targetListId = newListId;
+        activeListId = newListId;
+      }
+      let targetSection = sectionsArr.filter((s) => s.listId === targetListId).sort((a, b) => a.order - b.order)[0];
+      if (!targetSection) {
+        targetSection = { id: uid(), listId: targetListId, name: "Tasks", order: 0, collapsed: false };
+        sectionsArr = [...sectionsArr, targetSection];
+      }
+      const sectionItems = prev.items.filter((i) => i.listId === targetListId && i.sectionId === targetSection.id && !i.parentId);
+      const maxOrder = sectionItems.reduce((m, i) => Math.max(m, i.order ?? 0), -1);
+      const newItem = { id: uid(), listId: targetListId, sectionId: targetSection.id, parentId: null, text, done: false, order: maxOrder + 1, priority: "none", dueDate: null, dueTime: null, tag: null, notified: false };
+      return { ...prev, lists, sections: sectionsArr, items: [...prev.items, newItem], activeListId };
+    });
+    setQuickAddText("");
+    setQuickAddExamples(pickRandom(QUICK_ADD_EXAMPLES, 3));
+    quickAddInputRef.current?.focus();
+  };
+
   const addSubtask = (parentId) => {
     const text = subtaskText.trim();
     if (!text) return;
@@ -749,6 +820,7 @@ export default function ChecklistApp() {
         <div style={styles.brand}>
           <ListChecks size={18} color="var(--amber)" strokeWidth={2.5} />
           <span style={styles.brandText}>MANIFEST</span>
+          <span style={styles.quickAddHint}>Press <kbd style={styles.kbd}>/</kbd> to add</span>
         </div>
 
         <div style={styles.searchBox}>
@@ -757,7 +829,7 @@ export default function ChecklistApp() {
             ref={searchInputRef}
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search all tasks  ( / )"
+            placeholder="Search all tasks"
             style={styles.searchInput}
           />
         </div>
@@ -1022,16 +1094,26 @@ export default function ChecklistApp() {
         </Modal>
       )}
 
-      {/* AI generate modal */}
+      {/* AI generate modal — single command box, like a chat input */}
       {showAI && (
         <Modal title="Build a checklist with AI" onClose={() => { setShowAI(false); setAiError(""); }}>
           <div style={styles.modalBody}>
-            <div style={styles.modalHint}>Describe what you're trying to accomplish. Example: "I'm going to Goa for 5 days."</div>
-            <textarea autoFocus value={aiPrompt} onChange={(e) => setAiPrompt(e.target.value)} placeholder="Tell me what you're trying to accomplish…" style={styles.aiTextarea} rows={3} />
+            <div style={styles.modalHint}>What are you trying to accomplish?</div>
+            <div style={styles.aiComposer}>
+              <textarea
+                autoFocus
+                value={aiPrompt}
+                onChange={(e) => setAiPrompt(e.target.value)}
+                onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); runAIGenerate(); } }}
+                placeholder={AI_PLACEHOLDER_EXAMPLES[aiPlaceholderIndex]}
+                style={styles.aiComposerTextarea}
+                rows={3}
+              />
+              <button style={styles.aiComposerBtn} onClick={runAIGenerate} disabled={aiLoading || !aiPrompt.trim()}>
+                {aiLoading ? <Loader2 size={14} className="spin" /> : <><Sparkles size={14} /> Build</>}
+              </button>
+            </div>
             {aiError && <div style={styles.errorText}>{aiError}</div>}
-            <button style={styles.primaryBtn} onClick={runAIGenerate} disabled={aiLoading}>
-              {aiLoading ? <><Loader2 size={14} className="spin" /> Generating…</> : <><Sparkles size={14} /> Build my checklist</>}
-            </button>
           </div>
         </Modal>
       )}
@@ -1040,14 +1122,57 @@ export default function ChecklistApp() {
       {showAIEdit && (
         <Modal title={`Ask AI to edit "${activeList?.name}"`} onClose={() => { setShowAIEdit(false); setAiError(""); }}>
           <div style={styles.modalBody}>
-            <div style={styles.modalHint}>Example: "Remove toiletries and add things I need for electronics engineering."</div>
-            <textarea autoFocus value={aiEditPrompt} onChange={(e) => setAiEditPrompt(e.target.value)} placeholder="What should change?" style={styles.aiTextarea} rows={3} />
+            <div style={styles.modalHint}>What should change?</div>
+            <div style={styles.aiComposer}>
+              <textarea
+                autoFocus
+                value={aiEditPrompt}
+                onChange={(e) => setAiEditPrompt(e.target.value)}
+                onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); runAIEdit(); } }}
+                placeholder='e.g. "Remove toiletries and add things I need for electronics engineering."'
+                style={styles.aiComposerTextarea}
+                rows={3}
+              />
+              <button style={styles.aiComposerBtn} onClick={runAIEdit} disabled={aiEditLoading || !aiEditPrompt.trim()}>
+                {aiEditLoading ? <Loader2 size={14} className="spin" /> : <><Wand2 size={14} /> Apply</>}
+              </button>
+            </div>
             {aiError && <div style={styles.errorText}>{aiError}</div>}
-            <button style={styles.primaryBtn} onClick={runAIEdit} disabled={aiEditLoading}>
-              {aiEditLoading ? <><Loader2 size={14} className="spin" /> Updating…</> : <><Wand2 size={14} /> Apply change</>}
-            </button>
           </div>
         </Modal>
+      )}
+
+      {/* Quick Add palette — press "/" anywhere */}
+      {showQuickAdd && (
+        <div style={styles.modalOverlay} onClick={() => setShowQuickAdd(false)}>
+          <div style={styles.quickAddBox} onClick={(e) => e.stopPropagation()}>
+            <div style={styles.quickAddInputRow}>
+              <Search size={16} color="var(--amber)" />
+              <input
+                ref={quickAddInputRef}
+                autoFocus
+                value={quickAddText}
+                onChange={(e) => setQuickAddText(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") { e.preventDefault(); submitQuickAdd(); }
+                  if (e.key === "Escape") setShowQuickAdd(false);
+                }}
+                placeholder="What do you want to add?"
+                style={styles.quickAddInput}
+              />
+            </div>
+            {!quickAddText && (
+              <div style={styles.quickAddExamples}>
+                {quickAddExamples.map((ex) => (
+                  <div key={ex} style={styles.quickAddExampleRow} onClick={() => submitQuickAdd(ex)}>{ex}</div>
+                ))}
+              </div>
+            )}
+            <div style={styles.quickAddFooter}>
+              Adding to <b>{activeList ? `${activeList.icon} ${activeList.name}` : "a new Quick tasks list"}</b> · Enter to add, keeps going · Esc to close
+            </div>
+          </div>
+        </div>
       )}
 
       {/* Share modal */}
@@ -1361,6 +1486,18 @@ const styles = {
   modalBody: { display: "flex", flexDirection: "column", gap: "10px" },
   modalHint: { fontSize: "12px", color: "var(--text-dim)" },
   aiTextarea: { width: "100%", background: "var(--surface-raised)", border: "1px solid var(--border)", borderRadius: "8px", color: "var(--text)", fontSize: "13px", padding: "10px", fontFamily: "'IBM Plex Sans', sans-serif", resize: "vertical" },
+  aiComposer: { position: "relative", background: "var(--surface-raised)", border: "1px solid var(--border)", borderRadius: "12px", padding: "12px 100px 40px 12px" },
+  aiComposerTextarea: { width: "100%", background: "transparent", border: "none", color: "var(--text)", fontSize: "13.5px", lineHeight: 1.5, fontFamily: "'IBM Plex Sans', sans-serif", resize: "none" },
+  aiComposerBtn: { position: "absolute", right: "10px", bottom: "10px", display: "flex", alignItems: "center", gap: "6px", background: "var(--amber)", border: "none", borderRadius: "7px", color: "#12161F", fontSize: "12.5px", fontWeight: 600, padding: "8px 12px" },
+
+  quickAddHint: { marginLeft: "auto", fontSize: "10px", color: "var(--text-dim)", display: "flex", alignItems: "center", gap: "4px", fontFamily: "'IBM Plex Mono', monospace" },
+  kbd: { background: "var(--surface-raised)", border: "1px solid var(--border)", borderRadius: "4px", padding: "1px 5px", fontSize: "10px", color: "var(--amber)" },
+  quickAddBox: { background: "var(--surface)", border: "1px solid var(--border)", borderRadius: "14px", width: "min(520px, 90vw)", padding: "8px", boxShadow: "0 20px 60px rgba(0,0,0,0.5)" },
+  quickAddInputRow: { display: "flex", alignItems: "center", gap: "10px", padding: "12px 14px" },
+  quickAddInput: { flex: 1, background: "transparent", border: "none", color: "var(--text)", fontSize: "16px", fontFamily: "'IBM Plex Sans', sans-serif" },
+  quickAddExamples: { borderTop: "1px solid var(--border)", padding: "6px" },
+  quickAddExampleRow: { padding: "9px 10px", borderRadius: "8px", fontSize: "13px", color: "var(--text-dim)", cursor: "pointer" },
+  quickAddFooter: { borderTop: "1px solid var(--border)", padding: "9px 14px", fontSize: "10.5px", color: "var(--text-dim)" },
   errorText: { fontSize: "12px", color: "var(--red)" },
   primaryBtn: { display: "flex", alignItems: "center", justifyContent: "center", gap: "6px", background: "var(--amber)", border: "none", borderRadius: "7px", color: "#12161F", fontSize: "13px", fontWeight: 600, padding: "10px" },
   dangerBtn: { display: "flex", alignItems: "center", gap: "6px", background: "transparent", border: "1px solid var(--red)", borderRadius: "7px", color: "var(--red)", fontSize: "12px", padding: "8px 12px", marginTop: "12px" },
