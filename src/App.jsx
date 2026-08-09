@@ -2,7 +2,7 @@ import { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import {
   Plus, Trash2, X, GripVertical, ListChecks, Pencil, Check, Search,
   ChevronDown, ChevronRight, Sparkles, Share2, Copy, Flag, Calendar,
-  Repeat, Trophy, Download, ShieldCheck, Wand2, Loader2, CornerDownRight,
+  Repeat, Trophy, Download, ShieldCheck, Wand2, Loader2, CornerDownRight, Bell,
 } from "lucide-react";
 
 const STORAGE_KEY = "checklist-manifest-data-v2";
@@ -88,7 +88,7 @@ function buildFromTemplate(tpl, overrideName) {
     const sectionId = uid();
     sections.push({ id: sectionId, listId, name: s.name, order: si, collapsed: false });
     s.items.forEach((text, ii) => {
-      items.push({ id: uid(), listId, sectionId, parentId: null, text, done: false, order: ii, priority: "none", dueDate: null, tag: null });
+      items.push({ id: uid(), listId, sectionId, parentId: null, text, done: false, order: ii, priority: "none", dueDate: null, dueTime: null, tag: null, notified: false });
     });
   });
   const list = { id: listId, name: overrideName || tpl.name, icon: tpl.icon, tags: [], recurrence: { type: "none", dow: 1 }, lastReset: today(), createdAt: Date.now() };
@@ -102,11 +102,11 @@ function seedData() {
   const sec1 = uid();
   const seedSections = [{ id: sec1, listId, name: "Before I go", order: 0, collapsed: false }];
   const seedItems = [
-    { id: uid(), listId, sectionId: sec1, parentId: null, text: "Check weather + air quality", done: true, order: 0, priority: "none", dueDate: null, tag: null },
-    { id: uid(), listId, sectionId: sec1, parentId: null, text: "Fill water bottle", done: true, order: 1, priority: "none", dueDate: null, tag: null },
-    { id: uid(), listId, sectionId: sec1, parentId: null, text: "Pack laptop + charger", done: false, order: 2, priority: "high", dueDate: null, tag: "work" },
-    { id: uid(), listId, sectionId: sec1, parentId: null, text: "Review calendar for the day", done: false, order: 3, priority: "none", dueDate: null, tag: null },
-    { id: uid(), listId, sectionId: sec1, parentId: null, text: "Lock the door", done: false, order: 4, priority: "none", dueDate: null, tag: null },
+    { id: uid(), listId, sectionId: sec1, parentId: null, text: "Check weather + air quality", done: true, order: 0, priority: "none", dueDate: null, dueTime: null, tag: null, notified: false },
+    { id: uid(), listId, sectionId: sec1, parentId: null, text: "Fill water bottle", done: true, order: 1, priority: "none", dueDate: null, dueTime: null, tag: null, notified: false },
+    { id: uid(), listId, sectionId: sec1, parentId: null, text: "Pack laptop + charger", done: false, order: 2, priority: "high", dueDate: null, dueTime: null, tag: "work", notified: false },
+    { id: uid(), listId, sectionId: sec1, parentId: null, text: "Review calendar for the day", done: false, order: 3, priority: "none", dueDate: null, dueTime: null, tag: null, notified: false },
+    { id: uid(), listId, sectionId: sec1, parentId: null, text: "Lock the door", done: false, order: 4, priority: "none", dueDate: null, dueTime: null, tag: null, notified: false },
   ];
   return {
     lists: [{ id: listId, name: "Morning Launch", icon: "🌅", tags: [], recurrence: { type: "daily", dow: 1 }, lastReset: today(), createdAt: Date.now() }],
@@ -143,7 +143,7 @@ function jsonToListPayload(json, existingListId) {
     (s.items || []).forEach((it, ii) => {
       const text = typeof it === "string" ? it : it.text;
       const priority = typeof it === "object" && it.priority in PRIORITIES ? it.priority : "none";
-      items.push({ id: uid(), listId, sectionId, parentId: null, text, done: false, order: ii, priority, dueDate: null, tag: null });
+      items.push({ id: uid(), listId, sectionId, parentId: null, text, done: false, order: ii, priority, dueDate: null, dueTime: null, tag: null, notified: false });
     });
   });
   return { listId, name: json.name || "New checklist", icon: json.icon || "✨", sections, items };
@@ -156,6 +156,7 @@ export default function ChecklistApp() {
   const [toast, setToast] = useState(null);
 
   const [newItemText, setNewItemText] = useState("");
+  const [sectionInputs, setSectionInputs] = useState({});
   const [addingList, setAddingList] = useState(false);
   const [newListName, setNewListName] = useState("");
   const [editingListId, setEditingListId] = useState(null);
@@ -188,6 +189,9 @@ export default function ChecklistApp() {
   const [importBusy, setImportBusy] = useState(false);
 
   const [showStats, setShowStats] = useState(false);
+  const [notifPermission, setNotifPermission] = useState(
+    typeof Notification !== "undefined" ? Notification.permission : "unsupported"
+  );
 
   const sessionCount = useRef(0);
   const dragInfo = useRef(null);
@@ -197,6 +201,7 @@ export default function ChecklistApp() {
   const undoSnapshot = useRef(null);
   const toastTimer = useRef(null);
   const swipeState = useRef({});
+  const sectionInputRefs = useRef({});
 
   // ---------- Load ----------
   useEffect(() => {
@@ -299,6 +304,33 @@ export default function ChecklistApp() {
     return () => window.removeEventListener("keydown", handler);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focusedItemId, data]);
+
+  // ---------- Due-date browser notifications ----------
+  useEffect(() => {
+    if (typeof Notification === "undefined" || Notification.permission !== "granted" || !data) return;
+    const check = () => {
+      const now = Date.now();
+      setData((prev) => {
+        if (!prev) return prev;
+        const due = prev.items.filter((i) => i.dueDate && i.dueTime && !i.done && !i.notified && new Date(`${i.dueDate}T${i.dueTime}`).getTime() <= now);
+        if (due.length === 0) return prev;
+        due.forEach((i) => {
+          const list = prev.lists.find((l) => l.id === i.listId);
+          try {
+            new Notification(i.text, { body: list ? `Due now — ${list.name}` : "Due now", tag: i.id });
+          } catch (e) {}
+        });
+        const dueIds = new Set(due.map((i) => i.id));
+        const next = { ...prev, items: prev.items.map((it) => (dueIds.has(it.id) ? { ...it, notified: true } : it)) };
+        persist(next);
+        return next;
+      });
+    };
+    check();
+    const interval = setInterval(check, 30000);
+    return () => clearInterval(interval);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [notifPermission]);
 
   if (loading || !data) {
     return (
@@ -496,22 +528,21 @@ export default function ChecklistApp() {
     if (willComplete) showToast("Task completed", true);
   };
 
-  const addItem = () => {
-    const raw = newItemText;
+  const addItem = (sectionId, rawText, inputRef) => {
+    const raw = rawText;
     if (!raw.trim() || !activeList) return;
     const lines = raw.split("\n").map((l) => l.trim()).filter(Boolean);
-    const targetSectionId = listSections[0]?.id ?? null;
     update((prev) => {
-      const sectionItems = prev.items.filter((i) => i.listId === activeList.id && i.sectionId === targetSectionId && !i.parentId);
+      const sectionItems = prev.items.filter((i) => i.listId === activeList.id && i.sectionId === sectionId && !i.parentId);
       let maxOrder = sectionItems.reduce((m, i) => Math.max(m, i.order ?? 0), -1);
       const newItems = lines.map((text) => {
         maxOrder += 1;
-        return { id: uid(), listId: activeList.id, sectionId: targetSectionId, parentId: null, text, done: false, order: maxOrder, priority: "none", dueDate: null, tag: null };
+        return { id: uid(), listId: activeList.id, sectionId, parentId: null, text, done: false, order: maxOrder, priority: "none", dueDate: null, dueTime: null, tag: null, notified: false };
       });
       return { ...prev, items: [...prev.items, ...newItems] };
     });
-    setNewItemText("");
-    newItemInputRef.current?.focus();
+    setSectionInputs((s) => ({ ...s, [sectionId]: "" }));
+    inputRef?.current?.focus();
   };
 
   const addSubtask = (parentId) => {
@@ -522,7 +553,7 @@ export default function ChecklistApp() {
     const kids = childrenOf(parentId);
     const maxOrder = kids.reduce((m, i) => Math.max(m, i.order), -1);
     update((prev) => {
-      const newItems = [...prev.items, { id: uid(), listId: parent.listId, sectionId: parent.sectionId, parentId, text, done: false, order: maxOrder + 1, priority: "none", dueDate: null, tag: null }];
+      const newItems = [...prev.items, { id: uid(), listId: parent.listId, sectionId: parent.sectionId, parentId, text, done: false, order: maxOrder + 1, priority: "none", dueDate: null, dueTime: null, tag: null, notified: false }];
       const recomputed = recomputeParents(newItems, new Set([parentId]));
       return { ...prev, items: recomputed };
     });
@@ -790,6 +821,22 @@ export default function ChecklistApp() {
             )}
 
             <div style={styles.sidebarFooter}>
+              {notifPermission !== "unsupported" && notifPermission !== "granted" && (
+                <button
+                  style={styles.footerLinkBtn}
+                  onClick={async () => {
+                    try {
+                      const perm = await Notification.requestPermission();
+                      setNotifPermission(perm);
+                    } catch (e) {}
+                  }}
+                >
+                  <Bell size={12} /> {notifPermission === "denied" ? "Notifications blocked" : "Enable due-date alerts"}
+                </button>
+              )}
+              {notifPermission === "granted" && (
+                <div style={styles.privacyRow}><Bell size={11} /> Due-date alerts on (while this tab is open)</div>
+              )}
               <button style={styles.footerLinkBtn} onClick={() => setShowStats(true)}><Trophy size={12} /> Stats & streaks</button>
               <button style={styles.footerLinkBtn} onClick={() => setShowShare(true)}><Share2 size={12} /> Share / import</button>
               <button style={styles.footerLinkBtn} onClick={exportData}><Download size={12} /> Export data</button>
@@ -917,6 +964,23 @@ export default function ChecklistApp() {
                           </div>
                         );
                       })}
+                      <div style={styles.addItemRow}>
+                        <span style={styles.addItemPlus}>+</span>
+                        <input
+                          ref={(el) => (sectionInputRefs.current[section.id] = el)}
+                          value={sectionInputs[section.id] || ""}
+                          onChange={(e) => setSectionInputs((s) => ({ ...s, [section.id]: e.target.value }))}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" && !e.shiftKey) {
+                              e.preventDefault();
+                              addItem(section.id, sectionInputs[section.id] || "", { current: sectionInputRefs.current[section.id] });
+                            }
+                          }}
+                          placeholder={`Add an item to "${section.name}" (Enter, or paste multiple lines)`}
+                          style={styles.addItemInput}
+                        />
+                        <button style={styles.addItemBtn} onClick={() => addItem(section.id, sectionInputs[section.id] || "", { current: sectionInputRefs.current[section.id] })}>Add</button>
+                      </div>
                     </div>
                   )}
                 </div>
@@ -933,14 +997,6 @@ export default function ChecklistApp() {
             ) : (
               <button style={styles.addSectionBtn} onClick={() => setAddingSection(true)}><Plus size={12} /> Add section</button>
             )}
-
-            <div style={styles.addItemRow}>
-              <span style={styles.addItemPlus}>+</span>
-              <input ref={newItemInputRef} value={newItemText} onChange={(e) => setNewItemText(e.target.value)}
-                onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); addItem(); } }}
-                placeholder="Add an item (Enter to add, paste multiple lines for a batch)" style={styles.addItemInput} />
-              <button style={styles.addItemBtn} onClick={addItem}>Add</button>
-            </div>
 
             {doneCount > 0 && (
               <div style={styles.footerRow}>
@@ -1120,7 +1176,7 @@ function ItemRow(props) {
       )}
 
       {item.priority !== "none" && <Flag size={11} color={PRIORITIES[item.priority].color} fill={PRIORITIES[item.priority].color} />}
-      {item.dueDate && <span style={{ ...styles.dueChip, ...(overdue ? styles.dueChipOverdue : {}) }}><Calendar size={10} /> {item.dueDate}</span>}
+      {item.dueDate && <span style={{ ...styles.dueChip, ...(overdue ? styles.dueChipOverdue : {}) }}><Calendar size={10} /> {item.dueDate}{item.dueTime ? ` ${item.dueTime}` : ""}</span>}
       {item.tag && <span style={styles.tagChip}>#{item.tag}</span>}
 
       <button style={styles.navIconBtn} onClick={() => setShowMeta((s) => !s)}>⋯</button>
@@ -1133,7 +1189,13 @@ function ItemRow(props) {
             {Object.entries(PRIORITIES).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}
           </select>
           <label style={styles.metaLabel}>Due date</label>
-          <input type="date" value={item.dueDate || ""} onChange={(e) => onSetField("dueDate", e.target.value || null)} style={styles.metaSelect} />
+          <input type="date" value={item.dueDate || ""} onChange={(e) => { onSetField("dueDate", e.target.value || null); onSetField("notified", false); }} style={styles.metaSelect} />
+          {item.dueDate && (
+            <>
+              <label style={styles.metaLabel}>Alert me at</label>
+              <input type="time" value={item.dueTime || ""} onChange={(e) => { onSetField("dueTime", e.target.value || null); onSetField("notified", false); }} style={styles.metaSelect} />
+            </>
+          )}
           <label style={styles.metaLabel}>Tag</label>
           <input value={item.tag || ""} onChange={(e) => onSetField("tag", e.target.value || null)} placeholder="e.g. work" style={styles.metaSelect} />
         </div>
@@ -1181,7 +1243,7 @@ function FontLoader() {
 }
 
 const styles = {
-  app: { display: "flex", minHeight: "640px", height: "100%", width: "100%", background: "var(--bg)", color: "var(--text)", fontFamily: "'IBM Plex Sans', sans-serif", position: "relative", overflow: "hidden", borderRadius: "10px" },
+  app: { display: "flex", height: "100vh", minHeight: "100vh", width: "100%", background: "var(--bg)", color: "var(--text)", fontFamily: "'IBM Plex Sans', sans-serif", position: "relative", overflow: "hidden" },
   grain: { position: "absolute", inset: 0, pointerEvents: "none", backgroundImage: "radial-gradient(circle at 1px 1px, rgba(255,255,255,0.025) 1px, transparent 0)", backgroundSize: "3px 3px" },
   loadingWrap: { display: "flex", alignItems: "center", justifyContent: "center", minHeight: "400px", background: "#12161F", color: "#8B95A5", fontFamily: "'IBM Plex Mono', monospace", letterSpacing: "0.08em", fontSize: "12px", borderRadius: "10px" },
   loadingPulse: { opacity: 0.8 },
