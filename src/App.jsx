@@ -228,7 +228,6 @@ export default function ChecklistApp() {
   const [quickAddText, setQuickAddText] = useState("");
   const [quickAddExamples, setQuickAddExamples] = useState([]);
   const [aiPlaceholderIndex, setAiPlaceholderIndex] = useState(0);
-  const [storageUnavailable, setStorageUnavailable] = useState(false);
   const [importError, setImportError] = useState("");
 
   const sessionCount = useRef(0);
@@ -247,7 +246,6 @@ export default function ChecklistApp() {
   useEffect(() => {
     (async () => {
       if (typeof window === "undefined" || !window.storage) {
-        setStorageUnavailable(true);
         setData(seedData());
         setLoading(false);
         return;
@@ -266,7 +264,6 @@ export default function ChecklistApp() {
       try {
         await withTimeout(window.storage.set(STORAGE_KEY, JSON.stringify(loaded), false), 8000, "Save");
       } catch (e) {
-        setStorageUnavailable(true);
       }
     })();
   }, []);
@@ -294,14 +291,12 @@ export default function ChecklistApp() {
 
   const doSave = useCallback(async (next) => {
     if (typeof window === "undefined" || !window.storage) {
-      setStorageUnavailable(true);
       setSaveState("error");
       return;
     }
     try {
       await withTimeout(window.storage.set(STORAGE_KEY, JSON.stringify(next), false), 8000, "Save");
       pendingDataRef.current = null;
-      setStorageUnavailable(false);
       setSaveState("saved");
       setTimeout(() => setSaveState((s) => (s === "saved" ? "idle" : s)), 900);
     } catch (e) {
@@ -899,27 +894,6 @@ export default function ChecklistApp() {
       <FontLoader />
       <div style={styles.grain} />
 
-      {storageUnavailable && (
-        <div style={styles.storageBanner}>
-          <span>
-            <strong>Not saving right now.</strong> This session's changes are only in memory — closing or reloading will lose them until this reconnects.
-          </span>
-          <button
-            style={styles.storageBannerBtn}
-            onClick={async () => {
-              try {
-                await withTimeout(window.storage.set(STORAGE_KEY, JSON.stringify(data), false), 8000, "Save");
-                setStorageUnavailable(false);
-                setSaveState("saved");
-                setTimeout(() => setSaveState((s) => (s === "saved" ? "idle" : s)), 900);
-              } catch (e) { /* still down */ }
-            }}
-          >
-            Try again
-          </button>
-        </div>
-      )}
-
       {/* Sidebar */}
       <aside style={styles.sidebar}>
         <div style={styles.brand}>
@@ -1024,12 +998,6 @@ export default function ChecklistApp() {
               <div style={styles.saveIndicator}>
                 {saveState === "saving" ? "SAVING…" : saveState === "saved" ? "SAVED" : ""}
               </div>
-              {saveState === "error" && (
-                <div style={styles.saveErrorRow}>
-                  <span>Couldn't save — check your connection.</span>
-                  <button style={styles.retrySaveBtn} onClick={retrySave}>Retry</button>
-                </div>
-              )}
             </div>
           </>
         )}
