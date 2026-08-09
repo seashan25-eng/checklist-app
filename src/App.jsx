@@ -171,6 +171,16 @@ function pickRandom(arr, n) {
   return out;
 }
 
+function withTimeout(promise, ms, label) {
+  return new Promise((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error(`${label || "operation"} timed out`)), ms);
+    promise.then(
+      (v) => { clearTimeout(t); resolve(v); },
+      (e) => { clearTimeout(t); reject(e); }
+    );
+  });
+}
+
 export default function ChecklistApp() {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -218,6 +228,7 @@ export default function ChecklistApp() {
   const [quickAddText, setQuickAddText] = useState("");
   const [quickAddExamples, setQuickAddExamples] = useState([]);
   const [aiPlaceholderIndex, setAiPlaceholderIndex] = useState(0);
+  const [storageUnavailable, setStorageUnavailable] = useState(false);
 
   const sessionCount = useRef(0);
   const dragInfo = useRef(null);
@@ -233,18 +244,28 @@ export default function ChecklistApp() {
   // ---------- Load ----------
   useEffect(() => {
     (async () => {
+      if (typeof window === "undefined" || !window.storage) {
+        setStorageUnavailable(true);
+        setData(seedData());
+        setLoading(false);
+        return;
+      }
       let loaded = null;
       try {
-        const res = await window.storage.get(STORAGE_KEY, false);
+        const res = await withTimeout(window.storage.get(STORAGE_KEY, false), 8000, "Load");
         if (res && res.value) loaded = JSON.parse(res.value);
-      } catch (e) { /* not found */ }
+      } catch (e) { /* not found, or a real failure — either way fall back to a fresh list below */ }
       if (!loaded) {
         loaded = seedData();
       }
       loaded = applyRecurrenceResets(loaded);
       setData(loaded);
       setLoading(false);
-      try { await window.storage.set(STORAGE_KEY, JSON.stringify(loaded), false); } catch (e) {}
+      try {
+        await withTimeout(window.storage.set(STORAGE_KEY, JSON.stringify(loaded), false), 8000, "Save");
+      } catch (e) {
+        setStorageUnavailable(true);
+      }
     })();
   }, []);
 
@@ -270,9 +291,15 @@ export default function ChecklistApp() {
   const pendingDataRef = useRef(null);
 
   const doSave = useCallback(async (next) => {
+    if (typeof window === "undefined" || !window.storage) {
+      setStorageUnavailable(true);
+      setSaveState("error");
+      return;
+    }
     try {
-      await window.storage.set(STORAGE_KEY, JSON.stringify(next), false);
+      await withTimeout(window.storage.set(STORAGE_KEY, JSON.stringify(next), false), 8000, "Save");
       pendingDataRef.current = null;
+      setStorageUnavailable(false);
       setSaveState("saved");
       setTimeout(() => setSaveState((s) => (s === "saved" ? "idle" : s)), 900);
     } catch (e) {
@@ -846,6 +873,27 @@ export default function ChecklistApp() {
     <div style={styles.app}>
       <FontLoader />
       <div style={styles.grain} />
+
+      {storageUnavailable && (
+        <div style={styles.storageBanner}>
+          <span>
+            <strong>Not saving right now.</strong> This session's changes are only in memory — closing or reloading will lose them until this reconnects.
+          </span>
+          <button
+            style={styles.storageBannerBtn}
+            onClick={async () => {
+              try {
+                await withTimeout(window.storage.set(STORAGE_KEY, JSON.stringify(data), false), 8000, "Save");
+                setStorageUnavailable(false);
+                setSaveState("saved");
+                setTimeout(() => setSaveState((s) => (s === "saved" ? "idle" : s)), 900);
+              } catch (e) { /* still down */ }
+            }}
+          >
+            Try again
+          </button>
+        </div>
+      )}
 
       {/* Sidebar */}
       <aside style={styles.sidebar}>
@@ -1451,6 +1499,8 @@ const styles = {
   saveIndicator: { fontFamily: "'IBM Plex Mono', monospace", fontSize: "10px", letterSpacing: "0.1em", color: "var(--text-dim)", height: "14px", paddingTop: "8px" },
   saveErrorRow: { display: "flex", alignItems: "center", gap: "8px", fontSize: "10.5px", color: "var(--red)", padding: "4px 4px 0 4px" },
   retrySaveBtn: { background: "transparent", border: "1px solid var(--red)", borderRadius: "4px", color: "var(--red)", fontSize: "10px", padding: "2px 7px" },
+  storageBanner: { position: "absolute", top: 0, left: 0, right: 0, zIndex: 50, background: "#3A2422", borderBottom: "1px solid var(--red)", color: "#F3C9C4", fontSize: "12px", padding: "8px 16px", display: "flex", alignItems: "center", justifyContent: "space-between", gap: "12px" },
+  storageBannerBtn: { background: "transparent", border: "1px solid var(--red)", borderRadius: "5px", color: "#F3C9C4", fontSize: "11px", padding: "4px 10px", whiteSpace: "nowrap" },
 
   main: { flex: 1, display: "flex", flexDirection: "column", padding: "28px 34px", overflowY: "auto", position: "relative", zIndex: 1 },
   emptyState: { margin: "auto", textAlign: "center", display: "flex", flexDirection: "column", alignItems: "center", gap: "8px", color: "var(--text-dim)" },
