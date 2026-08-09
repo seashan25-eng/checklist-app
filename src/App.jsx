@@ -267,17 +267,49 @@ export default function ChecklistApp() {
     };
   }
 
+  const pendingDataRef = useRef(null);
+
+  const doSave = useCallback(async (next) => {
+    try {
+      await window.storage.set(STORAGE_KEY, JSON.stringify(next), false);
+      pendingDataRef.current = null;
+      setSaveState("saved");
+      setTimeout(() => setSaveState((s) => (s === "saved" ? "idle" : s)), 900);
+    } catch (e) {
+      setSaveState("error");
+    }
+  }, []);
+
   const persist = useCallback((next) => {
     setSaveState("saving");
+    pendingDataRef.current = next;
     if (saveTimer.current) clearTimeout(saveTimer.current);
-    saveTimer.current = setTimeout(async () => {
-      try {
-        await window.storage.set(STORAGE_KEY, JSON.stringify(next), false);
-        setSaveState("saved");
-        setTimeout(() => setSaveState("idle"), 900);
-      } catch (e) { setSaveState("idle"); }
-    }, 300);
-  }, []);
+    saveTimer.current = setTimeout(() => doSave(next), 300);
+  }, [doSave]);
+
+  // Flush any pending save immediately if the tab is hidden/closed, so a
+  // debounced write in flight never gets lost when you close the laptop.
+  useEffect(() => {
+    const flush = () => {
+      if (saveTimer.current) clearTimeout(saveTimer.current);
+      if (pendingDataRef.current) {
+        // fire-and-forget; browsers won't reliably await async work on unload
+        doSave(pendingDataRef.current);
+      }
+    };
+    const onVisibility = () => { if (document.visibilityState === "hidden") flush(); };
+    window.addEventListener("beforeunload", flush);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.removeEventListener("beforeunload", flush);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [doSave]);
+
+  const retrySave = () => {
+    if (pendingDataRef.current) doSave(pendingDataRef.current);
+    else if (data) doSave(data);
+  };
 
   const update = (fn, snapshotForUndo) => {
     setData((prev) => {
@@ -913,7 +945,15 @@ export default function ChecklistApp() {
               <button style={styles.footerLinkBtn} onClick={() => setShowShare(true)}><Share2 size={12} /> Share / import</button>
               <button style={styles.footerLinkBtn} onClick={exportData}><Download size={12} /> Export data</button>
               <div style={styles.privacyRow}><ShieldCheck size={11} /> Private by default</div>
-              <div style={styles.saveIndicator}>{saveState === "saving" ? "SAVING…" : saveState === "saved" ? "SAVED" : ""}</div>
+              <div style={styles.saveIndicator}>
+                {saveState === "saving" ? "SAVING…" : saveState === "saved" ? "SAVED" : ""}
+              </div>
+              {saveState === "error" && (
+                <div style={styles.saveErrorRow}>
+                  <span>Couldn't save — check your connection.</span>
+                  <button style={styles.retrySaveBtn} onClick={retrySave}>Retry</button>
+                </div>
+              )}
             </div>
           </>
         )}
@@ -1409,6 +1449,8 @@ const styles = {
   footerLinkBtn: { display: "flex", alignItems: "center", gap: "6px", background: "transparent", border: "none", color: "var(--text-dim)", fontSize: "11.5px", padding: "6px 4px", textAlign: "left" },
   privacyRow: { display: "flex", alignItems: "center", gap: "5px", fontSize: "10px", color: "var(--text-dim)", padding: "6px 4px 0 4px" },
   saveIndicator: { fontFamily: "'IBM Plex Mono', monospace", fontSize: "10px", letterSpacing: "0.1em", color: "var(--text-dim)", height: "14px", paddingTop: "8px" },
+  saveErrorRow: { display: "flex", alignItems: "center", gap: "8px", fontSize: "10.5px", color: "var(--red)", padding: "4px 4px 0 4px" },
+  retrySaveBtn: { background: "transparent", border: "1px solid var(--red)", borderRadius: "4px", color: "var(--red)", fontSize: "10px", padding: "2px 7px" },
 
   main: { flex: 1, display: "flex", flexDirection: "column", padding: "28px 34px", overflowY: "auto", position: "relative", zIndex: 1 },
   emptyState: { margin: "auto", textAlign: "center", display: "flex", flexDirection: "column", alignItems: "center", gap: "8px", color: "var(--text-dim)" },
